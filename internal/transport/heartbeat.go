@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -31,6 +32,9 @@ func New(apiURL, token string, logger *log.Logger) (*Client, error) {
 		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
 		return nil, errors.New("SHIFTSEC_API_URL must be an HTTP or HTTPS base URL without credentials, query, or fragment")
 	}
+	if base.Scheme == "http" && !isLoopbackHost(base.Hostname()) {
+		return nil, errors.New("SHIFTSEC_API_URL must use HTTPS except for loopback hosts in local tests")
+	}
 	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r >= 127 }) {
 		return nil, errors.New("a valid collector token is required in SHIFTSEC_TOKEN_FILE or SHIFTSEC_TOKEN")
 	}
@@ -46,6 +50,14 @@ func New(apiURL, token string, logger *log.Logger) (*Client, error) {
 		logger: logger,
 		wait:   wait,
 	}, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Unmap().IsLoopback()
 }
 
 // SendHeartbeat retries transient failures until delivery or cancellation.

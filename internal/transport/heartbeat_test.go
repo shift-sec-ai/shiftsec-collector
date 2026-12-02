@@ -17,6 +17,35 @@ import (
 	"github.com/shift-sec-ai/shiftsec-collector/internal/contract"
 )
 
+func TestNewEndpointTransport(t *testing.T) {
+	tests := []struct {
+		url      string
+		rejected bool
+	}{
+		{url: "https://platform.example.com"},
+		{url: "http://localhost:8080"},
+		{url: "http://127.0.0.1:8080"},
+		{url: "http://[::1]:8080"},
+		{url: "http://platform.example.com", rejected: true},
+		{url: "http://localhost.example.com", rejected: true},
+		{url: "http://192.168.1.1:8080", rejected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			client, err := New(tt.url, "test-collector-token", log.New(io.Discard, "", 0))
+			if tt.rejected {
+				if client != nil || err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
+					t.Fatalf("expected HTTPS requirement error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestSendHeartbeat(t *testing.T) {
 	body, err := os.ReadFile("../../contract/0.1.0/examples/heartbeat.json")
 	if err != nil {
