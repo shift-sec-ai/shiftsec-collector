@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -132,6 +133,92 @@ func TestInventory(t *testing.T) {
 		if strings.Contains(string(result), private) {
 			t.Errorf("inventory contains private field or value %q", private)
 		}
+	}
+}
+
+func TestInventoryCollectionLimits(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		extra int
+	}{
+		{"at limit", 0},
+		{"above limit", 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const containerID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			const imageID = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			var details containerDetails
+			details.ID = containerID
+			details.Name = "/demo"
+			details.Image = imageID
+			details.Config.Image = "demo:latest"
+			details.State.Running = true
+			details.State.StartedAt = "2026-12-01T09:12:44Z"
+			bindings := make([]portBinding, 256+tt.extra)
+			for i := range bindings {
+				bindings[i] = portBinding{HostPort: fmt.Sprint(8000 + i)}
+			}
+			// An invalid binding after the limit should not trigger a truncation issue.
+			details.NetworkSettings.Ports = map[string][]portBinding{
+				"80/tcp": append(bindings, portBinding{HostPort: "0"}),
+			}
+			tags := make([]string, 64+tt.extra)
+			digests := make([]string, 64+tt.extra)
+			for i := range tags {
+				tags[i] = fmt.Sprintf("demo:v%d", i)
+				digests[i] = fmt.Sprintf("demo-%d@%s", i, imageID)
+			}
+			client := fakeClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var response any
+				switch r.URL.Path {
+				case "/containers/json":
+					response = []map[string]string{{"Id": containerID}}
+				case "/containers/" + containerID + "/json":
+					response = details
+				case "/images/" + imageID + "/json":
+					response = map[string]any{"Id": imageID, "RepoTags": tags, "RepoDigests": digests}
+				default:
+					t.Errorf("unexpected Docker endpoint %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(response); err != nil {
+					t.Errorf("encode Docker response: %v", err)
+				}
+			})
+
+			containers, images, issues := client.Inventory(t.Context())
+			if len(containers) != 1 || len(images) != 1 {
+				t.Fatalf("got %d containers and %d images, want one of each", len(containers), len(images))
+			}
+			if ports := containers[0].Ports; len(ports) != 256 {
+				t.Fatalf("got %d ports, want 256", len(ports))
+			}
+			for i, port := range containers[0].Ports {
+				if port.HostPort == nil || string(*port.HostPort) != bindings[i].HostPort {
+					t.Fatalf("port %d has host port %v, want %s", i, port.HostPort, bindings[i].HostPort)
+				}
+			}
+			if !reflect.DeepEqual(images[0].RepoTags, tags[:64]) || !reflect.DeepEqual(images[0].RepoDigests, digests[:64]) {
+				t.Fatal("image does not contain the first 64 repository tags and digests")
+			}
+			var wantDetails []string
+			if tt.extra != 0 {
+				wantDetails = []string{
+					"Omitted entries from ports beyond the inventory limit of 256 per item",
+					"Omitted entries from repo_tags beyond the inventory limit of 64 per item",
+					"Omitted entries from repo_digests beyond the inventory limit of 64 per item",
+				}
+			}
+			if len(issues) != len(wantDetails) {
+				t.Fatalf("got %d issues, want %d", len(issues), len(wantDetails))
+			}
+			for i, issue := range issues {
+				if issue.Scope != "containers" || issue.Reason != "unsupported" || issue.Detail == nil || *issue.Detail != wantDetails[i] {
+					t.Errorf("issue %d = %+v, want containers/unsupported with detail %q", i, issue, wantDetails[i])
+				}
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -16,8 +17,13 @@ import (
 
 const responseTimeout = 10 * time.Second
 
-// maxLabelLength is the inventory snapshot schema limit in Unicode code points.
-const maxLabelLength = 512
+// Inventory snapshot schema limits. Label length is measured in Unicode code points.
+const (
+	maxLabelLength = 512
+	maxPorts       = 256
+	maxRepoTags    = 64
+	maxRepoDigests = 64
+)
 
 var labelAllowlist = [...]string{
 	"org.opencontainers.image.source",
@@ -53,24 +59,25 @@ type portBinding struct {
 // Inventory returns running containers and their distinct images.
 // If a Docker request fails, both lists are empty and the issue describes the scope.
 func (c *Client) Inventory(ctx context.Context) ([]contract.Container, []contract.Image, []contract.Issue) {
-	containers, images, err := c.inventory(ctx)
+	containers, images, issues, err := c.inventory(ctx)
 	if err != nil {
 		return []contract.Container{}, []contract.Image{}, []contract.Issue{
 			{Scope: "containers", Reason: "docker_unavailable"},
 		}
 	}
-	return containers, images, []contract.Issue{}
+	return containers, images, issues
 }
 
-func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contract.Image, error) {
+func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contract.Image, []contract.Issue, error) {
 	var running []struct{ ID string }
 	if err := c.decodeInventory(ctx, "/containers/json", &running); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	containers := make([]contract.Container, 0, len(running))
 	images := []contract.Image{}
 	seenImages := make(map[string]bool)
+	var portsTruncated, tagsTruncated, digestsTruncated bool
 	for _, entry := range running {
 		var details containerDetails
 		path := "/containers/" + url.PathEscape(entry.ID) + "/json"
@@ -79,12 +86,14 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 			continue
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if !details.State.Running {
 			continue
 		}
-		containers = append(containers, details.container())
+		container, truncated := details.container()
+		containers = append(containers, container)
+		portsTruncated = portsTruncated || truncated
 
 		if seenImages[details.Image] {
 			continue
@@ -102,16 +111,33 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 		}
 		path = "/images/" + url.PathEscape(details.Image) + "/json"
 		if err := c.decodeInventory(ctx, path, &metadata); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		image.ID = metadata.ID
-		image.RepoTags = append(image.RepoTags, metadata.RepoTags...)
-		image.RepoDigests = append(image.RepoDigests, metadata.RepoDigests...)
+		image.RepoTags = append(image.RepoTags, metadata.RepoTags[:min(len(metadata.RepoTags), maxRepoTags)]...)
+		image.RepoDigests = append(image.RepoDigests, metadata.RepoDigests[:min(len(metadata.RepoDigests), maxRepoDigests)]...)
+		tagsTruncated = tagsTruncated || len(metadata.RepoTags) > maxRepoTags
+		digestsTruncated = digestsTruncated || len(metadata.RepoDigests) > maxRepoDigests
 		images = append(images, image)
 		seenImages[details.Image] = true
 	}
 
-	return containers, images, nil
+	issues := []contract.Issue{}
+	for _, field := range []struct {
+		name      string
+		limit     int
+		truncated bool
+	}{
+		{"ports", maxPorts, portsTruncated},
+		{"repo_tags", maxRepoTags, tagsTruncated},
+		{"repo_digests", maxRepoDigests, digestsTruncated},
+	} {
+		if field.truncated {
+			detail := fmt.Sprintf("Omitted entries from %s beyond the inventory limit of %d per item", field.name, field.limit)
+			issues = append(issues, contract.Issue{Scope: "containers", Reason: "unsupported", Detail: &detail})
+		}
+	}
+	return containers, images, issues, nil
 }
 
 func (c *Client) decodeInventory(ctx context.Context, path string, result any) error {
@@ -120,7 +146,7 @@ func (c *Client) decodeInventory(ctx context.Context, path string, result any) e
 	return c.decode(ctx, path, result)
 }
 
-func (d containerDetails) container() contract.Container {
+func (d containerDetails) container() (contract.Container, bool) {
 	container := contract.Container{
 		ID:        d.ID,
 		Name:      strings.TrimPrefix(d.Name, "/"),
@@ -155,6 +181,9 @@ func (d containerDetails) container() contract.Container {
 			if !validPort(binding.HostPort) {
 				continue
 			}
+			if len(container.Ports) == maxPorts {
+				return container, true
+			}
 			hostPort := json.Number(binding.HostPort)
 			port := contract.Port{
 				ContainerPort: json.Number(number),
@@ -167,7 +196,7 @@ func (d containerDetails) container() contract.Container {
 			container.Ports = append(container.Ports, port)
 		}
 	}
-	return container
+	return container, false
 }
 
 func validPort(value string) bool {
