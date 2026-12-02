@@ -4,14 +4,28 @@ ShiftSec Collector is a planned Go agent for Ubuntu and Debian servers running D
 
 ## What the collector will report
 
-The collector will send a heartbeat every 10 minutes over an outbound connection to ShiftSec. It will send an inventory snapshot every hour and whenever the set of running containers changes.
+[Contract 0.1.0](contract/0.1.0/README.md) defines two messages. Both carry
+`schema_version` and the collector's version, OS, and architecture.
 
-An inventory snapshot will include the following data.
+- **Heartbeat** — the send time and an optional, nullable last snapshot ID.
+  The collector will send a heartbeat at startup and every 10 minutes.
+- **Inventory snapshot** — the snapshot ID, collection time, trigger, host,
+  containers, images, and completeness. The collector will send a snapshot at
+  startup, every hour, and 30 seconds after the running container set changes.
 
-- **Host** — operating system version and installed packages.
-- **Containers** — exact image versions, published ports, and Docker networks for each running container.
-- **Images** — packages that Syft identifies in each image.
-- **Configuration** — selected settings that ShiftSec uses to assess vulnerabilities.
+An inventory snapshot contains the following fields.
+
+- **Host** — hostname, OS ID, OS version ID and display name when available,
+  optional kernel release and architecture, and installed packages.
+- **Containers** — container ID and name, image reference and ID, start time,
+  allowlisted OCI source, revision and version labels and Docker Compose
+  project and service labels, ports, and network names. Each port carries a
+  container port and protocol, with optional host IP and port.
+- **Images** — image ID, repository tags and digests, SBOM status and optional
+  tool, and image packages. Host and image package entries carry a name,
+  version, and type, with optional architecture and package URL (`purl`).
+- **Completeness** — status and issues. An issue carries a scope and reason,
+  with optional subject and detail.
 
 The inventory will exclude environment variables, secrets, application and database contents, logs, source code, and user files.
 
