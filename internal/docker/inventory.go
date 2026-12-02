@@ -9,11 +9,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shift-sec-ai/shiftsec-collector/internal/contract"
 )
 
 const responseTimeout = 10 * time.Second
+
+// maxLabelLength is the inventory snapshot schema limit in Unicode code points.
+const maxLabelLength = 512
 
 var labelAllowlist = [...]string{
 	"org.opencontainers.image.source",
@@ -128,7 +132,7 @@ func (d containerDetails) container() contract.Container {
 		Networks:  make([]string, 0, len(d.NetworkSettings.Networks)),
 	}
 	for _, key := range labelAllowlist {
-		if value, ok := d.Config.Labels[key]; ok {
+		if value, ok := d.Config.Labels[key]; ok && utf8.RuneCountInString(value) <= maxLabelLength {
 			container.Labels[key] = value
 		}
 	}

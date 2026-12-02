@@ -51,6 +51,8 @@ func TestInventory(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	otherID := strings.Repeat("b", 64)
 	imageID := "sha256:" + strings.Repeat("c", 64)
+	maxLengthLabel := strings.Repeat("\u754c", 512)
+	overlengthLabel := maxLengthLabel + "x"
 	var imageRequests atomic.Int32
 	client := fakeClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -67,7 +69,12 @@ func TestInventory(t *testing.T) {
 				"Config":{
 					"Image":"demo:latest",
 					"Env":["SECRET=hidden"],
-					"Labels":{"com.docker.compose.service":"demo","private":"hidden"}
+					"Labels":{
+						"com.docker.compose.service":"demo",
+						"com.docker.compose.project":"`+maxLengthLabel+`",
+						"org.opencontainers.image.version":"`+overlengthLabel+`",
+						"private":"hidden"
+					}
 				},
 				"State":{"Running":true,"StartedAt":"2026-12-01T09:12:44Z"},
 				"Mounts":[{"Source":"/private/hidden"}],
@@ -88,13 +95,17 @@ func TestInventory(t *testing.T) {
 	containers, images, issues := client.Inventory(t.Context())
 	hostIP := "127.0.0.1"
 	hostPort := json.Number("8082")
+	wantLabels := map[string]string{
+		"com.docker.compose.service": "demo",
+		"com.docker.compose.project": maxLengthLabel,
+	}
 	wantContainer := contract.Container{
 		ID:        id,
 		Name:      "demo",
 		ImageRef:  "demo:latest",
 		ImageID:   imageID,
 		StartedAt: "2026-12-01T09:12:44Z",
-		Labels:    map[string]string{"com.docker.compose.service": "demo"},
+		Labels:    wantLabels,
 		Ports:     []contract.Port{{ContainerPort: "80", Protocol: "tcp", HostIP: &hostIP, HostPort: &hostPort}},
 		Networks:  []string{"bridge", "demo_default"},
 	}
