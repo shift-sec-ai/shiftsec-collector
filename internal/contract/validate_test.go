@@ -49,6 +49,58 @@ func TestExampleRoundTrip(t *testing.T) {
 	}
 }
 
+func TestHeartbeatLastSnapshotIDRoundTrip(t *testing.T) {
+	const uuid = `"6f1d2c3b-4a59-4e7d-8c1b-2a3f4e5d6c7b"`
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{"omitted", ""},
+		{"null", "null"},
+		{"UUID", uuid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(readExample(t, "heartbeat.json"), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if tt.value == "" {
+				delete(fields, "last_snapshot_id")
+			} else {
+				fields["last_snapshot_id"] = json.RawMessage(tt.value)
+			}
+			data, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Validate(KindHeartbeat, data); err != nil {
+				t.Fatalf("validate input: %v", err)
+			}
+			var heartbeat Heartbeat
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&heartbeat); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(heartbeat)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Validate(KindHeartbeat, encoded); err != nil {
+				t.Fatalf("validate re-encoded heartbeat: %v", err)
+			}
+			var result map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &result); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(result["last_snapshot_id"]); got != tt.value {
+				t.Errorf("last_snapshot_id after round trip = %q, want %q (empty means omitted)", got, tt.value)
+			}
+		})
+	}
+}
+
 func TestValidateRejectsInvalidMessages(t *testing.T) {
 	tests := []struct {
 		name        string

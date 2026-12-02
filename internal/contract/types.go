@@ -3,10 +3,34 @@ package contract
 import "encoding/json"
 
 type Heartbeat struct {
-	SchemaVersion  string    `json:"schema_version"`
-	SentAt         string    `json:"sent_at"`
-	Collector      Collector `json:"collector"`
-	LastSnapshotID *string   `json:"last_snapshot_id,omitempty"`
+	SchemaVersion  string         `json:"schema_version"`
+	SentAt         string         `json:"sent_at"`
+	Collector      Collector      `json:"collector"`
+	LastSnapshotID LastSnapshotID `json:"last_snapshot_id,omitzero"`
+}
+
+// LastSnapshotID is omitted when Present is false and is null when Present is
+// true and Value is nil. A non-nil Value holds the snapshot UUID.
+type LastSnapshotID struct {
+	Present bool
+	Value   *string
+}
+
+func (id LastSnapshotID) IsZero() bool {
+	return !id.Present
+}
+
+func (id LastSnapshotID) MarshalJSON() ([]byte, error) {
+	return json.Marshal(id.Value)
+}
+
+func (id *LastSnapshotID) UnmarshalJSON(data []byte) error {
+	var value *string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*id = LastSnapshotID{Present: true, Value: value}
+	return nil
 }
 
 type Snapshot struct {
