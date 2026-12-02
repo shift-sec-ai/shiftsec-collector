@@ -1,0 +1,48 @@
+{
+  "schema_version": "0.1.0",
+  "snapshot_id": "6f1d2c3b-4a59-4e7d-8c1b-2a3f4e5d6c7b",
+  "collected_at": "2026-12-01T10:00:05Z",
+  "trigger": "scheduled",
+  "collector": {"version": "0.1.0", "os": "linux", "arch": "amd64"},
+  "host": {
+    "hostname": "demo-1",
+    "os": {"id": "ubuntu", "version_id": "24.04", "pretty_name": "Ubuntu 24.04.3 LTS"},
+    "kernel_release": "6.8.0-88-generic",
+    "architecture": "amd64",
+    "packages": [
+      {"name": "openssl", "version": "3.0.13-0ubuntu3.6", "type": "deb", "architecture": "amd64", "purl": "pkg:deb/ubuntu/openssl@3.0.13-0ubuntu3.6?arch=amd64&distro=ubuntu-24.04"},
+      {"name": "docker-ce", "version": "5:28.5.2-1~ubuntu.24.04~noble", "type": "deb", "architecture": "amd64"}
+    ]
+  },
+  "containers": [
+    {
+      "id": "9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b",
+      "name": "shiftsec-demo-1",
+      "image_ref": "shiftsec-demo:latest",
+      "image_id": "sha256:3f1c9a7e5b2d4c6e8a0f1b3d5c7e9a1b2c4d6e8f0a1b3c5d7e9f1a2b4c6d8e0f",
+      "started_at": "2026-12-01T09:12:44Z",
+      "labels": {
+        "com.docker.compose.project": "shiftsec",
+        "com.docker.compose.service": "demo",
+        "org.opencontainers.image.source": "https://github.com/shift-sec-ai/shiftsec-platform",
+        "org.opencontainers.image.revision": "4e1f0c2a9b8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f"
+      },
+      "ports": [{"container_port": 80, "protocol": "tcp", "host_ip": "127.0.0.1", "host_port": 8082}],
+      "networks": ["shiftsec_default"]
+    }
+  ],
+  "images": [
+    {
+      "id": "sha256:3f1c9a7e5b2d4c6e8a0f1b3d5c7e9a1b2c4d6e8f0a1b3c5d7e9f1a2b4c6d8e0f",
+      "repo_tags": ["shiftsec-demo:latest"],
+      "repo_digests": [],
+      "sbom": {"status": "complete", "tool": "syft 1.33.0"},
+      "packages": [
+        {"name": "php", "version": "8.4.8", "type": "binary", "purl": "pkg:generic/php@8.4.8"},
+        {"name": "apache2", "version": "2.4.65-1~deb12u1", "type": "deb", "architecture": "amd64", "purl": "pkg:deb/debian/apache2@2.4.65-1~deb12u1?arch=amd64&distro=debian-12"},
+        {"name": "libssl3", "version": "3.0.17-1~deb12u2", "type": "deb", "architecture": "amd64"}
+      ]
+    }
+  ],
+  "completeness": {"status": "complete", "issues": []}
+}
