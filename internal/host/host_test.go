@@ -58,6 +58,7 @@ func TestCollectPackageFailures(t *testing.T) {
 		{name: "invalid_selection", reason: "parse_error", status: "invalid ok installed"},
 		{name: "invalid_error_flag", reason: "parse_error", status: "install invalid installed"},
 		{name: "invalid_state", reason: "parse_error", status: "install ok invalid"},
+		{name: "multiline_status", reason: "parse_error", status: "install ok installed\n invalid\nVersion: 1\nArchitecture: all"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()

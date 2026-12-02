@@ -82,6 +82,7 @@ func unquoteRelease(value string) (string, error) {
 func parsePackages(data string, release contract.HostOS) ([]contract.Package, error) {
 	packages := []contract.Package{}
 	fields := make(map[string]string)
+	var previousField string
 	for _, line := range strings.Split(data+"\n\n", "\n") {
 		if strings.TrimSpace(line) == "" {
 			if len(fields) == 0 {
@@ -108,10 +109,11 @@ func parsePackages(data string, release contract.HostOS) ([]contract.Package, er
 				})
 			}
 			clear(fields)
+			previousField = ""
 			continue
 		}
 		if line[0] == ' ' || line[0] == '\t' {
-			if len(fields) == 0 {
+			if previousField == "" || previousField == "status" {
 				return nil, errInvalidData
 			}
 			continue
@@ -125,6 +127,7 @@ func parsePackages(data string, release contract.HostOS) ([]contract.Package, er
 			return nil, errInvalidData
 		}
 		fields[key] = strings.TrimSpace(value)
+		previousField = key
 	}
 	return packages, nil
 }
