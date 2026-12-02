@@ -29,6 +29,14 @@ An inventory snapshot contains the following fields.
 
 The inventory will exclude environment variables, secrets, application and database contents, logs, source code, and user files.
 
+## Host inventory
+
+Set `SHIFTSEC_HOST_ROOT` to the host filesystem mount when collecting from a
+container. It defaults to `/`. The collector reads `etc/os-release`,
+`proc/sys/kernel/osrelease`, and `var/lib/dpkg/status` under that root. The
+hostname comes from the current UTS namespace. Use the host UTS namespace when
+the container needs to report the host's hostname.
+
 ## Docker access
 
 The collector will need access to the Docker daemon. When the daemon runs as root, that access grants root-equivalent privileges on the host. The collector's code will limit its use of Docker to read operations.

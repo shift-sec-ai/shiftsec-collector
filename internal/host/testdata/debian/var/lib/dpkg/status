@@ -1,0 +1,9 @@
+Package: apache2
+Status: install ok installed
+Architecture: amd64
+Version: 2.4.65-1~deb12u1
+
+Package: epoch-package
+Status: install ok installed
+Architecture: all
+Version: 1:2.0+deb12u1
