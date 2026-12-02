@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -87,7 +88,10 @@ func parsePackages(data string, release contract.HostOS) ([]contract.Package, er
 				continue
 			}
 			status := strings.Fields(fields["status"])
-			if len(status) != 3 {
+			if len(status) != 3 ||
+				!slices.Contains([]string{"unknown", "install", "hold", "deinstall", "purge"}, status[0]) ||
+				!slices.Contains([]string{"ok", "reinstreq"}, status[1]) ||
+				!slices.Contains([]string{"not-installed", "config-files", "half-installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending", "installed"}, status[2]) {
 				return nil, errInvalidData
 			}
 			if status[0] == "install" && status[1] == "ok" && status[2] == "installed" {

@@ -49,13 +49,17 @@ func TestCollectDistributions(t *testing.T) {
 
 func TestCollectPackageFailures(t *testing.T) {
 	for _, test := range []struct {
+		name   string
 		reason string
 		status string
 	}{
-		{reason: "not_found"},
-		{reason: "parse_error", status: "Package: valid\nStatus: install ok installed\nVersion: 1\nArchitecture: all\n\nPackage: broken\nStatus: install ok installed"},
+		{name: "missing_status_file", reason: "not_found"},
+		{name: "missing_package_fields", reason: "parse_error", status: "install ok installed"},
+		{name: "invalid_selection", reason: "parse_error", status: "invalid ok installed"},
+		{name: "invalid_error_flag", reason: "parse_error", status: "install invalid installed"},
+		{name: "invalid_state", reason: "parse_error", status: "install ok invalid"},
 	} {
-		t.Run(test.reason, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			for _, name := range []string{"etc/os-release", "proc/sys/kernel/osrelease"} {
 				data, err := os.ReadFile(filepath.Join("testdata", "ubuntu", name))
@@ -65,7 +69,9 @@ func TestCollectPackageFailures(t *testing.T) {
 				writeFixture(t, root, name, data)
 			}
 			if test.status != "" {
-				writeFixture(t, root, "var/lib/dpkg/status", []byte(test.status))
+				status := "Package: valid\nStatus: install ok installed\nVersion: 1\nArchitecture: all\n\n" +
+					"Package: broken\nStatus: " + test.status + "\n"
+				writeFixture(t, root, "var/lib/dpkg/status", []byte(status))
 			}
 			t.Setenv("SHIFTSEC_HOST_ROOT", root)
 			host, issues := Collect()
