@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +46,66 @@ func TestNewEndpointTransport(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestLocalHTTPHeartbeatBypassesProxy(t *testing.T) {
+	const token = "test-collector-token"
+	var proxyRequests atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyRequests.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var localRequests atomic.Int32
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		localRequests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("incorrect Authorization header")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer local.Close()
+
+	// Simulate an environment proxy without relying on process-wide proxy caching.
+	original := http.DefaultTransport
+	configured := original.(*http.Transport).Clone()
+	configured.Proxy = http.ProxyURL(proxyURL)
+	endpoint := strings.Replace(local.URL, "127.0.0.1", "LoCaLhOsT", 1)
+	localAddress := strings.TrimPrefix(endpoint, "http://")
+	dial := configured.DialContext
+	configured.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == localAddress {
+			addr = local.Listener.Addr().String()
+		}
+		return dial(ctx, network, addr)
+	}
+	http.DefaultTransport = configured
+	defer func() {
+		http.DefaultTransport = original
+		configured.CloseIdleConnections()
+	}()
+
+	client, err := New(endpoint, token, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.http.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.SendHeartbeat(ctx, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if got := proxyRequests.Load(); got != 0 {
+		t.Errorf("proxy received %d heartbeat requests", got)
+	}
+	if got := localRequests.Load(); got != 1 {
+		t.Errorf("local server received %d heartbeat requests, want 1", got)
 	}
 }
 

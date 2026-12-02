@@ -38,11 +38,18 @@ func New(apiURL, token string, logger *log.Logger) (*Client, error) {
 	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r >= 127 }) {
 		return nil, errors.New("a valid collector token is required in SHIFTSEC_TOKEN_FILE or SHIFTSEC_TOKEN")
 	}
+	var transport http.RoundTripper
+	if base.Scheme == "http" {
+		direct := http.DefaultTransport.(*http.Transport).Clone()
+		direct.Proxy = nil
+		transport = direct
+	}
 	return &Client{
 		endpoint: base.JoinPath("api/collector/heartbeat").String(),
 		token:    token,
 		http: &http.Client{
-			Timeout: 30 * time.Second,
+			Transport: transport,
+			Timeout:   30 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
