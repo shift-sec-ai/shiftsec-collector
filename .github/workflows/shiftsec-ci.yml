@@ -1,6 +1,9 @@
 name: Collector CI
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       pr:
@@ -19,12 +22,12 @@ defaults:
     shell: bash
 
 concurrency:
-  group: shiftsec-ci-${{ inputs.pr }}-${{ inputs.sha }}
+  group: shiftsec-ci-${{ github.event_name }}-${{ inputs.pr }}-${{ inputs.sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
   test:
-    name: Validate PR
+    name: Validate candidate
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -32,9 +35,9 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      verified: ${{ steps.prepare.outputs.verified }}
+      sha: ${{ steps.prepare.outputs.sha }}
     steps:
-      - name: Resolve PR head
+      - name: Resolve candidate SHA
         id: prepare
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7
         env:
@@ -42,6 +45,11 @@ jobs:
           PR_SHA: ${{ inputs.sha }}
         with:
           script: |
+            if (context.eventName === 'push') {
+              core.setOutput('sha', context.sha);
+              return;
+            }
+
             const number = Number(process.env.PR_NUMBER);
             const sha = process.env.PR_SHA;
             if (!Number.isSafeInteger(number) || number < 1 || !/^[0-9a-f]{40}$/.test(sha)) {
@@ -53,9 +61,8 @@ jobs:
               throw new Error('The submitted SHA is no longer the head of an eligible PR');
             }
             core.setOutput('sha', sha);
-            core.setOutput('verified', true);
 
-      - name: Check out exact PR head
+      - name: Check out exact candidate SHA
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ steps.prepare.outputs.sha }}
@@ -106,10 +113,10 @@ jobs:
           done
 
   publish:
-    name: Publish PR result
+    name: Publish candidate result
     needs: test
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && needs.test.outputs.verified == 'true' &&
+      !cancelled() && github.ref == 'refs/heads/main' && needs.test.outputs.sha != '' &&
       (needs.test.result == 'success' || needs.test.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -117,28 +124,34 @@ jobs:
       checks: write
       pull-requests: read
     steps:
-      - name: Revalidate PR and publish a single completed check
+      - name: Publish a single completed check
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7
         env:
           PR_NUMBER: ${{ inputs.pr }}
-          PR_SHA: ${{ inputs.sha }}
+          CANDIDATE_SHA: ${{ needs.test.outputs.sha }}
           CONCLUSION: ${{ needs.test.result }}
         with:
           script: |
-            const { PR_NUMBER, PR_SHA, CONCLUSION } = process.env;
-            const { data: pr } = await github.rest.pulls.get({
-              ...context.repo, pull_number: Number(PR_NUMBER)
-            });
-            const repoId = context.payload.repository.id;
-            if (pr.state !== 'open' || pr.draft || pr.base.ref !== 'main' ||
-                pr.base.repo.id !== repoId || pr.head.repo?.id !== repoId ||
-                pr.head.sha !== PR_SHA) {
-              throw new Error('PR is no longer eligible; no check published');
+            const { PR_NUMBER, CANDIDATE_SHA, CONCLUSION } = process.env;
+            if (context.eventName === 'push') {
+              if (CANDIDATE_SHA !== context.sha) {
+                throw new Error('The candidate SHA does not match the main push');
+              }
+            } else {
+              const { data: pr } = await github.rest.pulls.get({
+                ...context.repo, pull_number: Number(PR_NUMBER)
+              });
+              const repoId = context.payload.repository.id;
+              if (pr.state !== 'open' || pr.draft || pr.base.ref !== 'main' ||
+                  pr.base.repo.id !== repoId || pr.head.repo?.id !== repoId ||
+                  pr.head.sha !== CANDIDATE_SHA) {
+                throw new Error('PR is no longer eligible; no check published');
+              }
             }
             await github.rest.checks.create({
               ...context.repo,
               name: 'shiftsec/ci',
-              head_sha: PR_SHA,
+              head_sha: CANDIDATE_SHA,
               status: 'completed',
               conclusion: CONCLUSION,
               details_url: `${process.env.GITHUB_SERVER_URL}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
