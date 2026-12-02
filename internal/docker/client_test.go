@@ -137,12 +137,29 @@ func TestInventory(t *testing.T) {
 }
 
 func TestInventoryCollectionLimits(t *testing.T) {
+	const (
+		portsIssue   = "Omitted entries from ports beyond the inventory limit of 256 per item"
+		tagsIssue    = "Omitted entries from repo_tags beyond the inventory limit of 64 per item"
+		digestsIssue = "Omitted entries from repo_digests beyond the inventory limit of 64 per item"
+	)
 	for _, tt := range []struct {
-		name  string
-		extra int
+		name         string
+		extraPorts   int
+		extraTags    int
+		extraDigests int
+		wantDetails  []string
 	}{
-		{"at limit", 0},
-		{"above limit", 1},
+		{name: "at limits"},
+		{name: "ports above limit", extraPorts: 1, wantDetails: []string{portsIssue}},
+		{name: "tags above limit", extraTags: 1, wantDetails: []string{tagsIssue}},
+		{name: "digests above limit", extraDigests: 1, wantDetails: []string{digestsIssue}},
+		{
+			name:         "above all limits",
+			extraPorts:   1,
+			extraTags:    1,
+			extraDigests: 1,
+			wantDetails:  []string{portsIssue, tagsIssue, digestsIssue},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			const containerID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -154,7 +171,7 @@ func TestInventoryCollectionLimits(t *testing.T) {
 			details.Config.Image = "demo:latest"
 			details.State.Running = true
 			details.State.StartedAt = "2026-12-01T09:12:44Z"
-			bindings := make([]portBinding, 256+tt.extra)
+			bindings := make([]portBinding, 256+tt.extraPorts)
 			for i := range bindings {
 				bindings[i] = portBinding{HostPort: fmt.Sprint(8000 + i)}
 			}
@@ -162,10 +179,12 @@ func TestInventoryCollectionLimits(t *testing.T) {
 			details.NetworkSettings.Ports = map[string][]portBinding{
 				"80/tcp": append(bindings, portBinding{HostPort: "0"}),
 			}
-			tags := make([]string, 64+tt.extra)
-			digests := make([]string, 64+tt.extra)
+			tags := make([]string, 64+tt.extraTags)
 			for i := range tags {
 				tags[i] = fmt.Sprintf("demo:v%d", i)
+			}
+			digests := make([]string, 64+tt.extraDigests)
+			for i := range digests {
 				digests[i] = fmt.Sprintf("demo-%d@%s", i, imageID)
 			}
 			client := fakeClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -202,20 +221,12 @@ func TestInventoryCollectionLimits(t *testing.T) {
 			if !reflect.DeepEqual(images[0].RepoTags, tags[:64]) || !reflect.DeepEqual(images[0].RepoDigests, digests[:64]) {
 				t.Fatal("image does not contain the first 64 repository tags and digests")
 			}
-			var wantDetails []string
-			if tt.extra != 0 {
-				wantDetails = []string{
-					"Omitted entries from ports beyond the inventory limit of 256 per item",
-					"Omitted entries from repo_tags beyond the inventory limit of 64 per item",
-					"Omitted entries from repo_digests beyond the inventory limit of 64 per item",
-				}
-			}
-			if len(issues) != len(wantDetails) {
-				t.Fatalf("got %d issues, want %d", len(issues), len(wantDetails))
+			if len(issues) != len(tt.wantDetails) {
+				t.Fatalf("got %d issues, want %d", len(issues), len(tt.wantDetails))
 			}
 			for i, issue := range issues {
-				if issue.Scope != "containers" || issue.Reason != "unsupported" || issue.Detail == nil || *issue.Detail != wantDetails[i] {
-					t.Errorf("issue %d = %+v, want containers/unsupported with detail %q", i, issue, wantDetails[i])
+				if issue.Scope != "containers" || issue.Reason != "unsupported" || issue.Detail == nil || *issue.Detail != tt.wantDetails[i] {
+					t.Errorf("issue %d = %+v, want containers/unsupported with detail %q", i, issue, tt.wantDetails[i])
 				}
 			}
 		})
