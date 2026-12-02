@@ -1,0 +1,104 @@
+package transport
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/shift-sec-ai/shiftsec-collector/internal/contract"
+)
+
+func TestSendHeartbeat(t *testing.T) {
+	body, err := os.ReadFile("../../contract/0.1.0/examples/heartbeat.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "test-collector-token"
+	for _, tc := range []struct {
+		name      string
+		statuses  []int
+		wantWaits []time.Duration
+	}{
+		{
+			name:      "retries service unavailable and rate limiting up to the delay cap",
+			statuses:  []int{503, 429, 503, 503, 503, 503, 503, 202},
+			wantWaits: []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute},
+		},
+		{name: "does not retry unauthorized", statuses: []int{401}},
+		{name: "does not retry bad request", statuses: []int{400}},
+		{name: "does not retry payload too large", statuses: []int{413}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan struct{}, len(tc.statuses))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempt := len(requests)
+				if attempt >= len(tc.statuses) {
+					t.Error("unexpected retry")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				requests <- struct{}{}
+				if r.Method != http.MethodPost || r.URL.Path != "/api/collector/heartbeat" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				if r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("incorrect Authorization header")
+				}
+				if r.Header.Get("Content-Type") != "application/json" {
+					t.Error("incorrect Content-Type header")
+				}
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				} else if err := contract.Validate(contract.KindHeartbeat, data); err != nil {
+					t.Error(err)
+				} else if !bytes.Equal(data, body) {
+					t.Error("unexpected heartbeat payload")
+				}
+				status := tc.statuses[attempt]
+				w.WriteHeader(status)
+				if status != http.StatusAccepted {
+					fmt.Fprint(w, token)
+				}
+			}))
+			defer server.Close()
+
+			var logs bytes.Buffer
+			client, err := New(server.URL, token, log.New(&logs, "", 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var waits []time.Duration
+			client.wait = func(_ context.Context, delay time.Duration) error {
+				waits = append(waits, delay)
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err = client.SendHeartbeat(ctx, body)
+			finalStatus := tc.statuses[len(tc.statuses)-1]
+			if finalStatus == http.StatusAccepted {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), fmt.Sprint(finalStatus)) {
+				t.Errorf("expected HTTP %d error, got %v", finalStatus, err)
+			}
+			if len(requests) != len(tc.statuses) || !reflect.DeepEqual(waits, tc.wantWaits) {
+				t.Errorf("got %d requests and delays %v, want %d requests and delays %v", len(requests), waits, len(tc.statuses), tc.wantWaits)
+			}
+			if strings.Contains(logs.String(), token) || (err != nil && strings.Contains(err.Error(), token)) {
+				t.Error("token appeared in a log or error")
+			}
+		})
+	}
+}

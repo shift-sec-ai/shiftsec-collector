@@ -1,0 +1,97 @@
+package transport
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	initialDelay = 30 * time.Second
+	maxDelay     = 10 * time.Minute
+)
+
+type Client struct {
+	endpoint string
+	token    string
+	http     *http.Client
+	logger   *log.Logger
+	wait     func(context.Context, time.Duration) error
+}
+
+func New(apiURL, token string, logger *log.Logger) (*Client, error) {
+	base, err := url.Parse(apiURL)
+	if err != nil || base.Hostname() == "" || (base.Scheme != "https" && base.Scheme != "http") ||
+		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
+		return nil, errors.New("SHIFTSEC_API_URL must be an HTTP or HTTPS base URL without credentials, query, or fragment")
+	}
+	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r >= 127 }) {
+		return nil, errors.New("a valid collector token is required in SHIFTSEC_TOKEN_FILE or SHIFTSEC_TOKEN")
+	}
+	return &Client{
+		endpoint: base.JoinPath("api/collector/heartbeat").String(),
+		token:    token,
+		http: &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		logger: logger,
+		wait:   wait,
+	}, nil
+}
+
+// SendHeartbeat retries transient failures until delivery or cancellation.
+func (c *Client) SendHeartbeat(ctx context.Context, body []byte) error {
+	for delay := initialDelay; ; delay = min(delay*2, maxDelay) {
+		retry, err := c.post(ctx, body)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !retry {
+			return err
+		}
+		c.logger.Printf("Heartbeat delivery failed (%v). Retrying in %s.", err, delay)
+		if err := c.wait(ctx, delay); err != nil {
+			return err
+		}
+	}
+}
+
+func (c *Client) post(ctx context.Context, body []byte) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return false, errors.New("could not create heartbeat request")
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return true, errors.New("heartbeat network request failed")
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusAccepted {
+		return false, nil
+	}
+	retry := resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode < 600)
+	return retry, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
+}
+
+func wait(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
