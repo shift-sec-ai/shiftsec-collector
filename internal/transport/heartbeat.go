@@ -23,11 +23,11 @@ const (
 var errNonLoopbackDial = errors.New("local HTTP heartbeat requires a loopback address")
 
 type Client struct {
-	endpoint string
-	token    string
-	http     *http.Client
-	logger   *log.Logger
-	wait     func(context.Context, time.Duration) error
+	base   *url.URL
+	token  string
+	http   *http.Client
+	logger *log.Logger
+	wait   func(context.Context, time.Duration) error
 }
 
 func New(apiURL, token string, logger *log.Logger) (*Client, error) {
@@ -60,8 +60,8 @@ func New(apiURL, token string, logger *log.Logger) (*Client, error) {
 		transport = direct
 	}
 	return &Client{
-		endpoint: base.JoinPath("api/collector/heartbeat").String(),
-		token:    token,
+		base:  base,
+		token: token,
 		http: &http.Client{
 			Transport: transport,
 			Timeout:   30 * time.Second,
@@ -84,39 +84,49 @@ func isLoopbackHost(host string) bool {
 
 // SendHeartbeat retries transient failures until delivery or cancellation.
 func (c *Client) SendHeartbeat(ctx context.Context, body []byte) error {
+	return c.send(ctx, "heartbeat", body)
+}
+
+// SendInventory retries transient failures with the original snapshot body.
+func (c *Client) SendInventory(ctx context.Context, body []byte) error {
+	return c.send(ctx, "inventory", body)
+}
+
+func (c *Client) send(ctx context.Context, message string, body []byte) error {
+	endpoint := c.base.JoinPath("api/collector", message).String()
 	for delay := initialDelay; ; delay = min(delay*2, maxDelay) {
-		retry, err := c.post(ctx, body)
+		retry, err := c.post(ctx, endpoint, message, body)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if !retry {
 			return err
 		}
-		c.logger.Printf("Heartbeat delivery failed (%v). Retrying in %s.", err, delay)
+		c.logger.Printf("Collector delivery failed (%v). Retrying in %s.", err, delay)
 		if err := c.wait(ctx, delay); err != nil {
 			return err
 		}
 	}
 }
 
-func (c *Client) post(ctx context.Context, body []byte) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+func (c *Client) post(ctx context.Context, endpoint, message string, body []byte) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return false, errors.New("could not create heartbeat request")
+		return false, fmt.Errorf("could not create %s request", message)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return true, errors.New("heartbeat network request failed")
+		return true, fmt.Errorf("%s network request failed", message)
 	}
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusAccepted {
 		return false, nil
 	}
 	retry := resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode < 600)
-	return retry, fmt.Errorf("heartbeat returned HTTP %d", resp.StatusCode)
+	return retry, fmt.Errorf("%s returned HTTP %d", message, resp.StatusCode)
 }
 
 func wait(ctx context.Context, delay time.Duration) error {

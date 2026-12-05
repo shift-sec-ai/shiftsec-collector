@@ -13,6 +13,10 @@ import (
 	"time"
 
 	"github.com/shift-sec-ai/shiftsec-collector/internal/contract"
+	"github.com/shift-sec-ai/shiftsec-collector/internal/docker"
+	"github.com/shift-sec-ai/shiftsec-collector/internal/host"
+	"github.com/shift-sec-ai/shiftsec-collector/internal/sbom"
+	"github.com/shift-sec-ai/shiftsec-collector/internal/snapshot"
 	"github.com/shift-sec-ai/shiftsec-collector/internal/transport"
 )
 
@@ -31,7 +35,43 @@ func main() {
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 	collector := contract.Collector{Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH}
-	runHeartbeats(ctx, collector, time.Now, ticker.C, client.SendHeartbeat, log.Default())
+	engine := docker.NewClient()
+	inventory := &snapshot.Loop{
+		Builder: snapshot.Builder{Collector: collector, Host: host.Collect, Inventory: engine.Inventory, Scan: sbom.Scan},
+		Send:    client.SendInventory,
+		Logger:  log.Default(),
+	}
+	changes := make(chan struct{})
+	go watchContainerChanges(ctx, engine, changes)
+	inventoryDone := make(chan struct{})
+	go func() {
+		defer close(inventoryDone)
+		inventory.Run(ctx, changes)
+	}()
+	runHeartbeats(ctx, collector, time.Now, ticker.C, client.SendHeartbeat, log.Default(), inventory.LastSnapshotID)
+	<-inventoryDone
+}
+
+func watchContainerChanges(ctx context.Context, engine *docker.Client, changes chan<- struct{}) {
+	defer close(changes)
+	for ctx.Err() == nil {
+		err := engine.SubscribeEvents(ctx, func(docker.Event) {
+			select {
+			case changes <- struct{}{}:
+			case <-ctx.Done():
+			}
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("Docker event stream ended: %v", err)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 func clientFromEnv() (*transport.Client, error) {
@@ -51,10 +91,10 @@ func clientFromEnv() (*transport.Client, error) {
 }
 
 func runHeartbeats(ctx context.Context, collector contract.Collector, now func() time.Time, ticks <-chan time.Time,
-	send func(context.Context, []byte) error, logger *log.Logger,
+	send func(context.Context, []byte) error, logger *log.Logger, lastSnapshotID func() *string,
 ) {
 	for ctx.Err() == nil {
-		err := sendHeartbeat(ctx, collector, now(), send)
+		err := sendHeartbeat(ctx, collector, now(), send, lastSnapshotID())
 		if err != nil && ctx.Err() == nil {
 			logger.Printf("Heartbeat failed: %v", err)
 		}
@@ -66,12 +106,12 @@ func runHeartbeats(ctx context.Context, collector contract.Collector, now func()
 	}
 }
 
-func sendHeartbeat(ctx context.Context, collector contract.Collector, now time.Time, send func(context.Context, []byte) error) error {
+func sendHeartbeat(ctx context.Context, collector contract.Collector, now time.Time, send func(context.Context, []byte) error, lastSnapshotID *string) error {
 	body, err := json.Marshal(contract.Heartbeat{
 		SchemaVersion:  "0.1.0",
 		SentAt:         now.UTC().Format(time.RFC3339),
 		Collector:      collector,
-		LastSnapshotID: contract.LastSnapshotID{Present: true},
+		LastSnapshotID: contract.LastSnapshotID{Present: true, Value: lastSnapshotID},
 	})
 	if err != nil {
 		return err
