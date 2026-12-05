@@ -1,0 +1,6 @@
+Package: apache2
+Status: install ok installed
+Architecture: amd64
+Version: 2.4.65-1~deb12u1
+Maintainer: Sample Maintainer <sample@example.com>
+Description: Sample HTTP server
