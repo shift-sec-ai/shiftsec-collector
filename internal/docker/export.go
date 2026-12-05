@@ -9,7 +9,7 @@ import (
 
 // ExportImage streams a local image archive from the Docker Engine.
 func (c *Client) ExportImage(ctx context.Context, imageID string, dst io.Writer) error {
-	resp, err := c.get(ctx, "/images/"+url.PathEscape(imageID)+"/get")
+	resp, err := get(ctx, c.imageHTTP, "/images/"+url.PathEscape(imageID)+"/get")
 	if err != nil {
 		return fmt.Errorf("export Docker image: %w", err)
 	}

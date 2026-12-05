@@ -2,12 +2,9 @@ package sbom
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/anchore/syft/syft"
@@ -20,8 +17,6 @@ import (
 
 // Keep this version in sync with the Syft module in go.mod.
 const syftTool = "syft 1.33.0"
-
-var phpVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 func catalogImage(ctx context.Context, imageID string) ([]contract.Package, error) {
 	archive, err := os.CreateTemp("", "shiftsec-image-*.tar")
@@ -55,15 +50,6 @@ func catalogSource(ctx context.Context, src source.Source) ([]contract.Package, 
 	for _, entry := range document.Artifacts.Packages.Sorted() {
 		packages = append(packages, mapPackage(entry))
 	}
-	if metadata, ok := src.Describe().Metadata.(source.ImageMetadata); ok {
-		resolver, err := src.FileResolver(source.SquashedScope)
-		if err != nil {
-			return nil, fmt.Errorf("resolve image filesystem: %w", err)
-		}
-		if resolver.HasPath("/usr/local/bin/php") {
-			packages = addPHPRuntime(packages, metadata)
-		}
-	}
 	if len(packages) > 20000 {
 		return nil, errors.New("package count exceeds the contract limit of 20000")
 	}
@@ -85,6 +71,11 @@ func mapPackage(entry pkg.Package) contract.Package {
 	case pkg.RpmDBEntry:
 		architecture = metadata.Arch
 	}
+	// Report the PHP CLI runtime under the name used by inventory consumers.
+	if entry.FoundBy == "php-interpreter-cataloger" && entry.Name == "php-cli" && entry.Type == pkg.BinaryPkg {
+		entry.Name = "php"
+		entry.PURL = "pkg:generic/php@" + entry.Version
+	}
 	return contract.Package{
 		Name:         entry.Name,
 		Version:      entry.Version,
@@ -101,37 +92,6 @@ func packageType(value string) string {
 	default:
 		return "other"
 	}
-}
-
-// Official PHP images record the version of their compiled runtime in the image config.
-func addPHPRuntime(packages []contract.Package, metadata source.ImageMetadata) []contract.Package {
-	for _, entry := range packages {
-		if entry.Name == "php" && (entry.Type == "binary" || entry.Type == "deb" || entry.Type == "rpm" || entry.Type == "apk") {
-			return packages
-		}
-	}
-	var image struct {
-		Config struct {
-			Env []string
-		}
-	}
-	if json.Unmarshal(metadata.RawConfig, &image) != nil {
-		return packages
-	}
-	for _, variable := range image.Config.Env {
-		version, found := strings.CutPrefix(variable, "PHP_VERSION=")
-		if found && phpVersionPattern.MatchString(version) {
-			purl := "pkg:generic/php@" + version
-			return append(packages, contract.Package{
-				Name:         "php",
-				Version:      version,
-				Type:         "binary",
-				PURL:         &purl,
-				Architecture: optionalText(metadata.Architecture, 32),
-			})
-		}
-	}
-	return packages
 }
 
 func optionalText(value string, maxLength int) *string {

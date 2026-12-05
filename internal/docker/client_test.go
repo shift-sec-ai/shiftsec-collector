@@ -480,3 +480,36 @@ func TestInventoryTextLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestExportImageUsesRequestDeadline(t *testing.T) {
+	client := fakeClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/images/available/get":
+			time.Sleep(10 * time.Millisecond)
+			io.WriteString(w, "image archive")
+		case "/images/stalled/get":
+			<-r.Context().Done()
+		default:
+			t.Errorf("unexpected Docker endpoint %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	inventoryTransport := client.http.Transport.(getOnlyTransport).next.(*http.Transport)
+	if inventoryTransport.ResponseHeaderTimeout != responseTimeout {
+		t.Fatalf("inventory response-header timeout = %v, want %v", inventoryTransport.ResponseHeaderTimeout, responseTimeout)
+	}
+	inventoryTransport.ResponseHeaderTimeout = time.Nanosecond
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var archive strings.Builder
+	if err := client.ExportImage(ctx, "available", &archive); err != nil || archive.String() != "image archive" {
+		t.Fatalf("export returned %q, %v", archive.String(), err)
+	}
+
+	stalled, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	if err := client.ExportImage(stalled, "stalled", io.Discard); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stalled export returned %v, want request deadline exceeded", err)
+	}
+}

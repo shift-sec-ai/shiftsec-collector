@@ -15,7 +15,8 @@ import (
 
 // Client uses the Unix socket selected by SHIFTSEC_DOCKER_HOST.
 type Client struct {
-	http *http.Client
+	http      *http.Client
+	imageHTTP *http.Client
 }
 
 // NewClient accepts an absolute socket path or a unix:// URL in SHIFTSEC_DOCKER_HOST.
@@ -42,12 +43,20 @@ func newClient(path string) *Client {
 		},
 		ResponseHeaderTimeout: responseTimeout,
 	}
-	return &Client{http: &http.Client{
+	// Image export can take time before sending headers. Its request context
+	// covers both the response headers and the archive stream.
+	imageTransport := transport.Clone()
+	imageTransport.ResponseHeaderTimeout = 0
+
+	client := http.Client{
 		Transport: getOnlyTransport{transport},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}}
+	}
+	imageClient := client
+	imageClient.Transport = getOnlyTransport{imageTransport}
+	return &Client{http: &client, imageHTTP: &imageClient}
 }
 
 type getOnlyTransport struct {
@@ -62,11 +71,15 @@ func (t getOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
+	return get(ctx, c.http, path)
+}
+
+func get(ctx context.Context, client *http.Client, path string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
