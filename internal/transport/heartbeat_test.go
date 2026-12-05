@@ -3,10 +3,10 @@ package transport
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -77,14 +77,6 @@ func TestLocalHTTPHeartbeatBypassesProxy(t *testing.T) {
 	configured := original.(*http.Transport).Clone()
 	configured.Proxy = http.ProxyURL(proxyURL)
 	endpoint := strings.Replace(local.URL, "127.0.0.1", "LoCaLhOsT", 1)
-	localAddress := strings.TrimPrefix(endpoint, "http://")
-	dial := configured.DialContext
-	configured.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr == localAddress {
-			addr = local.Listener.Addr().String()
-		}
-		return dial(ctx, network, addr)
-	}
 	http.DefaultTransport = configured
 	defer func() {
 		http.DefaultTransport = original
@@ -106,6 +98,28 @@ func TestLocalHTTPHeartbeatBypassesProxy(t *testing.T) {
 	}
 	if got := localRequests.Load(); got != 1 {
 		t.Errorf("local server received %d heartbeat requests, want 1", got)
+	}
+}
+
+func TestLocalHTTPDialRejectsNonLoopbackAddress(t *testing.T) {
+	client, err := New("http://LoCaLhOsT:8080", "test-collector-token", log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := client.http.Transport.(*http.Transport).DialContext
+	for _, address := range []string{"192.0.2.1:8080", "[2001:db8::1]:8080"} {
+		t.Run(address, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			// A numeric destination reaches the same socket check as a resolver result.
+			conn, err := dial(ctx, "tcp", address)
+			if conn != nil {
+				conn.Close()
+			}
+			if !errors.Is(err, errNonLoopbackDial) {
+				t.Fatalf("expected loopback dial rejection, got %v", err)
+			}
+		})
 	}
 }
 

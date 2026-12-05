@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -17,6 +19,8 @@ const (
 	initialDelay = 30 * time.Second
 	maxDelay     = 10 * time.Minute
 )
+
+var errNonLoopbackDial = errors.New("local HTTP heartbeat requires a loopback address")
 
 type Client struct {
 	endpoint string
@@ -42,6 +46,17 @@ func New(apiURL, token string, logger *log.Logger) (*Client, error) {
 	if base.Scheme == "http" {
 		direct := http.DefaultTransport.(*http.Transport).Clone()
 		direct.Proxy = nil
+		dialer := &net.Dialer{
+			ControlContext: func(_ context.Context, _, address string, _ syscall.RawConn) error {
+				// The dialer supplies the numeric address after resolution and before connecting.
+				addr, err := netip.ParseAddrPort(address)
+				if err != nil || !addr.Addr().Unmap().IsLoopback() {
+					return errNonLoopbackDial
+				}
+				return nil
+			},
+		}
+		direct.DialContext = dialer.DialContext
 		transport = direct
 	}
 	return &Client{
