@@ -8,7 +8,7 @@ ShiftSec Collector is a planned Go agent for Ubuntu and Debian servers running D
 `schema_version` and the collector's version, OS, and architecture.
 
 - **Heartbeat** — the send time and an optional, nullable last snapshot ID.
-  The collector will send a heartbeat at startup and every 10 minutes.
+  The collector sends a heartbeat at startup and every 10 minutes.
 - **Inventory snapshot** — the snapshot ID, collection time, trigger, host,
   containers, images, and completeness. The collector will send a snapshot at
   startup, every hour, and 30 seconds after the running container set changes.
@@ -36,6 +36,17 @@ container. It defaults to `/`. The collector reads `etc/os-release`,
 `proc/sys/kernel/osrelease`, and `var/lib/dpkg/status` under that root. The
 hostname comes from the current UTS namespace. Use the host UTS namespace when
 the container needs to report the host's hostname.
+
+## Run the heartbeat collector
+
+Set `SHIFTSEC_API_URL` to the platform base URL and provide a server token
+through `SHIFTSEC_TOKEN_FILE` or `SHIFTSEC_TOKEN`. When set,
+`SHIFTSEC_TOKEN_FILE` takes precedence. Use HTTPS for the platform URL and
+reserve HTTP for local testing.
+
+The collector makes outbound requests only. It retries transient delivery
+failures with delays from 30 seconds up to 10 minutes. During an outage, one
+heartbeat stays pending for retry and scheduled ticks can coalesce.
 
 ## Docker access
 
