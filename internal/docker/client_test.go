@@ -370,3 +370,113 @@ func TestSubscribeEvents(t *testing.T) {
 		t.Fatalf("unexpected events or stream result: %+v, %v", events, err)
 	}
 }
+
+func TestInventoryTextLimits(t *testing.T) {
+	boundary := strings.Repeat("\u00e9", 512)
+	for _, test := range []struct {
+		name      string
+		invalid   string
+		wantIssue bool
+	}{
+		{name: "boundary"},
+		{name: "overlength", invalid: boundary + "x", wantIssue: true},
+		{name: "empty", wantIssue: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := strings.Repeat("a", 64)
+			badNameID := strings.Repeat("b", 64)
+			badRefID := strings.Repeat("c", 64)
+			imageID := "sha256:" + strings.Repeat("d", 64)
+			startedAt := "2026-12-01T09:12:44Z"
+			entries := []map[string]string{{"Id": id}}
+			values := []string{"x", boundary}
+			if test.wantIssue {
+				entries = append(entries, map[string]string{"Id": badNameID}, map[string]string{"Id": badRefID})
+				values = append([]string{test.invalid}, values...)
+			}
+			client := fakeClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var payload any
+				switch r.URL.Path {
+				case "/containers/json":
+					payload = entries
+				case "/containers/" + id + "/json", "/containers/" + badNameID + "/json", "/containers/" + badRefID + "/json":
+					containerID := strings.Split(r.URL.Path, "/")[2]
+					name, imageRef := boundary, boundary
+					if containerID == badNameID {
+						name = test.invalid
+					}
+					if containerID == badRefID {
+						imageRef = test.invalid
+					}
+					networks := make(map[string]struct{})
+					for _, value := range values {
+						networks[value] = struct{}{}
+					}
+					payload = map[string]any{
+						"Id":              containerID,
+						"Name":            "/" + name,
+						"Image":           imageID,
+						"Config":          map[string]string{"Image": imageRef},
+						"State":           map[string]any{"Running": true, "StartedAt": startedAt},
+						"NetworkSettings": map[string]any{"Networks": networks},
+					}
+				case "/images/" + imageID + "/json":
+					payload = map[string]any{"Id": imageID, "RepoTags": values, "RepoDigests": values}
+				default:
+					t.Errorf("unexpected Docker endpoint %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(payload); err != nil {
+					t.Errorf("encode Docker response: %v", err)
+				}
+			})
+
+			containers, images, issues := client.Inventory(t.Context())
+			wantValues := []string{"x", boundary}
+			if len(containers) != 1 || containers[0].Name != boundary || containers[0].ImageRef != boundary ||
+				!slices.Equal(containers[0].Networks, wantValues) {
+				t.Fatalf("unexpected containers: %+v", containers)
+			}
+			if len(images) != 1 || images[0].ID != containers[0].ImageID ||
+				!slices.Equal(images[0].RepoTags, wantValues) || !slices.Equal(images[0].RepoDigests, wantValues) {
+				t.Fatalf("unexpected images: %+v", images)
+			}
+			status := "complete"
+			if test.wantIssue {
+				status = "partial"
+				fields := []string{"name", "image_ref", "networks", "repo_tags", "repo_digests"}
+				if len(issues) != len(fields) {
+					t.Fatalf("got %d issues, want %d", len(issues), len(fields))
+				}
+				for i, field := range fields {
+					issue := issues[i]
+					if issue.Scope != "containers" || issue.Reason != "unsupported" || issue.Detail == nil ||
+						!strings.Contains(*issue.Detail, "the "+field+" length range") {
+						t.Errorf("unexpected issue for %s: %+v", field, issue)
+					}
+				}
+			} else if len(issues) != 0 {
+				t.Fatalf("unexpected completeness issues: %+v", issues)
+			}
+			snapshot := contract.Snapshot{
+				SchemaVersion: "0.1.0",
+				SnapshotID:    "12345678-1234-1234-1234-123456789abc",
+				CollectedAt:   startedAt,
+				Trigger:       "startup",
+				Collector:     contract.Collector{Version: "0.1.0", OS: "linux", Arch: "amd64"},
+				Host:          contract.Host{Hostname: "test", Packages: []contract.Package{}},
+				Containers:    containers,
+				Images:        images,
+				Completeness:  contract.Completeness{Status: status, Issues: issues},
+			}
+			data, err := json.Marshal(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := contract.Validate(contract.KindSnapshot, data); err != nil {
+				t.Fatalf("validate snapshot: %v", err)
+			}
+		})
+	}
+}

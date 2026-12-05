@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,10 +18,10 @@ import (
 
 const responseTimeout = 10 * time.Second
 
-// Inventory snapshot schema limits. Label length is measured in Unicode code points.
+// Inventory snapshot schema limits. Text length is measured in Unicode code points.
 const (
 	maxContainers  = 500 // Also bounds images, since each retained container contributes at most one.
-	maxLabelLength = 512
+	maxTextLength  = 512
 	maxNetworks    = 64
 	maxPorts       = 256
 	maxRepoTags    = 64
@@ -79,6 +80,7 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 	containers := make([]contract.Container, 0, min(len(running), maxContainers))
 	images := []contract.Image{}
 	seenImages := make(map[string]bool)
+	invalidText := make(map[string]bool)
 	var containersTruncated, networksTruncated, portsTruncated, tagsTruncated, digestsTruncated bool
 	for _, entry := range running {
 		var details containerDetails
@@ -93,11 +95,24 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 		if !details.State.Running {
 			continue
 		}
+		name := strings.TrimPrefix(details.Name, "/")
+		nameValid := validText(name)
+		imageRefValid := validText(details.Config.Image)
+		if !nameValid {
+			invalidText["name"] = true
+		}
+		if !imageRefValid {
+			invalidText["image_ref"] = true
+		}
+		if !nameValid || !imageRefValid {
+			continue
+		}
 		if len(containers) == maxContainers {
 			containersTruncated = true
 			break
 		}
-		container, truncated := details.container()
+		container, truncated := details.container(name)
+		container.Networks = filterText(container.Networks, "networks", invalidText)
 		if len(container.Networks) > maxNetworks {
 			container.Networks = container.Networks[:maxNetworks]
 			networksTruncated = true
@@ -124,6 +139,8 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 			return nil, nil, nil, err
 		}
 		image.ID = metadata.ID
+		metadata.RepoTags = filterText(metadata.RepoTags, "repo_tags", invalidText)
+		metadata.RepoDigests = filterText(metadata.RepoDigests, "repo_digests", invalidText)
 		image.RepoTags = append(image.RepoTags, metadata.RepoTags[:min(len(metadata.RepoTags), maxRepoTags)]...)
 		image.RepoDigests = append(image.RepoDigests, metadata.RepoDigests[:min(len(metadata.RepoDigests), maxRepoDigests)]...)
 		tagsTruncated = tagsTruncated || len(metadata.RepoTags) > maxRepoTags
@@ -152,6 +169,12 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 			issues = append(issues, contract.Issue{Scope: "containers", Reason: "unsupported", Detail: &detail})
 		}
 	}
+	for _, field := range []string{"name", "image_ref", "networks", "repo_tags", "repo_digests"} {
+		if invalidText[field] {
+			detail := fmt.Sprintf("Omitted inventory with values outside the %s length range of 1 to %d characters", field, maxTextLength)
+			issues = append(issues, contract.Issue{Scope: "containers", Reason: "unsupported", Detail: &detail})
+		}
+	}
 	return containers, images, issues, nil
 }
 
@@ -161,10 +184,10 @@ func (c *Client) decodeInventory(ctx context.Context, path string, result any) e
 	return c.decode(ctx, path, result)
 }
 
-func (d containerDetails) container() (contract.Container, bool) {
+func (d containerDetails) container(name string) (contract.Container, bool) {
 	container := contract.Container{
 		ID:        d.ID,
-		Name:      strings.TrimPrefix(d.Name, "/"),
+		Name:      name,
 		ImageRef:  d.Config.Image,
 		ImageID:   d.Image,
 		StartedAt: d.State.StartedAt,
@@ -173,7 +196,7 @@ func (d containerDetails) container() (contract.Container, bool) {
 		Networks:  make([]string, 0, len(d.NetworkSettings.Networks)),
 	}
 	for _, key := range labelAllowlist {
-		if value, ok := d.Config.Labels[key]; ok && utf8.RuneCountInString(value) <= maxLabelLength {
+		if value, ok := d.Config.Labels[key]; ok && utf8.RuneCountInString(value) <= maxTextLength {
 			container.Labels[key] = value
 		}
 	}
@@ -212,6 +235,18 @@ func (d containerDetails) container() (contract.Container, bool) {
 		}
 	}
 	return container, false
+}
+
+func validText(value string) bool {
+	return value != "" && utf8.RuneCountInString(value) <= maxTextLength
+}
+
+func filterText(values []string, field string, invalidText map[string]bool) []string {
+	filtered := slices.DeleteFunc(values, func(value string) bool { return !validText(value) })
+	if len(filtered) != len(values) {
+		invalidText[field] = true
+	}
+	return filtered
 }
 
 func validPort(value string) bool {
