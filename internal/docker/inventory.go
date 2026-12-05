@@ -19,7 +19,9 @@ const responseTimeout = 10 * time.Second
 
 // Inventory snapshot schema limits. Label length is measured in Unicode code points.
 const (
+	maxContainers  = 500 // Also bounds images, since each retained container contributes at most one.
 	maxLabelLength = 512
+	maxNetworks    = 64
 	maxPorts       = 256
 	maxRepoTags    = 64
 	maxRepoDigests = 64
@@ -74,10 +76,10 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 		return nil, nil, nil, err
 	}
 
-	containers := make([]contract.Container, 0, len(running))
+	containers := make([]contract.Container, 0, min(len(running), maxContainers))
 	images := []contract.Image{}
 	seenImages := make(map[string]bool)
-	var portsTruncated, tagsTruncated, digestsTruncated bool
+	var containersTruncated, networksTruncated, portsTruncated, tagsTruncated, digestsTruncated bool
 	for _, entry := range running {
 		var details containerDetails
 		path := "/containers/" + url.PathEscape(entry.ID) + "/json"
@@ -91,7 +93,15 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 		if !details.State.Running {
 			continue
 		}
+		if len(containers) == maxContainers {
+			containersTruncated = true
+			break
+		}
 		container, truncated := details.container()
+		if len(container.Networks) > maxNetworks {
+			container.Networks = container.Networks[:maxNetworks]
+			networksTruncated = true
+		}
 		containers = append(containers, container)
 		portsTruncated = portsTruncated || truncated
 
@@ -123,6 +133,10 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 	}
 
 	issues := []contract.Issue{}
+	if containersTruncated {
+		detail := fmt.Sprintf("Omitted running containers beyond the inventory limit of %d and images referenced only by omitted containers", maxContainers)
+		issues = append(issues, contract.Issue{Scope: "containers", Reason: "unsupported", Detail: &detail})
+	}
 	for _, field := range []struct {
 		name      string
 		limit     int
@@ -131,6 +145,7 @@ func (c *Client) inventory(ctx context.Context) ([]contract.Container, []contrac
 		{"ports", maxPorts, portsTruncated},
 		{"repo_tags", maxRepoTags, tagsTruncated},
 		{"repo_digests", maxRepoDigests, digestsTruncated},
+		{"networks", maxNetworks, networksTruncated},
 	} {
 		if field.truncated {
 			detail := fmt.Sprintf("Omitted entries from %s beyond the inventory limit of %d per item", field.name, field.limit)

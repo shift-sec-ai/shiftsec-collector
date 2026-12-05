@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,27 +139,31 @@ func TestInventory(t *testing.T) {
 
 func TestInventoryCollectionLimits(t *testing.T) {
 	const (
-		portsIssue   = "Omitted entries from ports beyond the inventory limit of 256 per item"
-		tagsIssue    = "Omitted entries from repo_tags beyond the inventory limit of 64 per item"
-		digestsIssue = "Omitted entries from repo_digests beyond the inventory limit of 64 per item"
+		portsIssue    = "Omitted entries from ports beyond the inventory limit of 256 per item"
+		tagsIssue     = "Omitted entries from repo_tags beyond the inventory limit of 64 per item"
+		digestsIssue  = "Omitted entries from repo_digests beyond the inventory limit of 64 per item"
+		networksIssue = "Omitted entries from networks beyond the inventory limit of 64 per item"
 	)
 	for _, tt := range []struct {
-		name         string
-		extraPorts   int
-		extraTags    int
-		extraDigests int
-		wantDetails  []string
+		name          string
+		extraPorts    int
+		extraTags     int
+		extraDigests  int
+		extraNetworks int
+		wantDetails   []string
 	}{
 		{name: "at limits"},
 		{name: "ports above limit", extraPorts: 1, wantDetails: []string{portsIssue}},
 		{name: "tags above limit", extraTags: 1, wantDetails: []string{tagsIssue}},
 		{name: "digests above limit", extraDigests: 1, wantDetails: []string{digestsIssue}},
+		{name: "networks above limit", extraNetworks: 1, wantDetails: []string{networksIssue}},
 		{
-			name:         "above all limits",
-			extraPorts:   1,
-			extraTags:    1,
-			extraDigests: 1,
-			wantDetails:  []string{portsIssue, tagsIssue, digestsIssue},
+			name:          "above all limits",
+			extraPorts:    1,
+			extraTags:     1,
+			extraDigests:  1,
+			extraNetworks: 1,
+			wantDetails:   []string{portsIssue, tagsIssue, digestsIssue, networksIssue},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,6 +183,12 @@ func TestInventoryCollectionLimits(t *testing.T) {
 			// An invalid binding after the limit should not trigger a truncation issue.
 			details.NetworkSettings.Ports = map[string][]portBinding{
 				"80/tcp": append(bindings, portBinding{HostPort: "0"}),
+			}
+			networks := make([]string, 64+tt.extraNetworks)
+			details.NetworkSettings.Networks = make(map[string]struct{}, len(networks))
+			for i := range networks {
+				networks[i] = fmt.Sprintf("network-%02d", i)
+				details.NetworkSettings.Networks[networks[i]] = struct{}{}
 			}
 			tags := make([]string, 64+tt.extraTags)
 			for i := range tags {
@@ -221,6 +232,9 @@ func TestInventoryCollectionLimits(t *testing.T) {
 			if !reflect.DeepEqual(images[0].RepoTags, tags[:64]) || !reflect.DeepEqual(images[0].RepoDigests, digests[:64]) {
 				t.Fatal("image does not contain the first 64 repository tags and digests")
 			}
+			if !slices.Equal(containers[0].Networks, networks[:64]) {
+				t.Fatal("container does not contain the first 64 sorted networks")
+			}
 			if len(issues) != len(tt.wantDetails) {
 				t.Fatalf("got %d issues, want %d", len(issues), len(tt.wantDetails))
 			}
@@ -228,6 +242,69 @@ func TestInventoryCollectionLimits(t *testing.T) {
 				if issue.Scope != "containers" || issue.Reason != "unsupported" || issue.Detail == nil || *issue.Detail != tt.wantDetails[i] {
 					t.Errorf("issue %d = %+v, want containers/unsupported with detail %q", i, issue, tt.wantDetails[i])
 				}
+			}
+		})
+	}
+}
+
+func TestInventoryContainerAndImageLimits(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		count int
+	}{
+		{name: "at limits", count: 500},
+		{name: "above limits", count: 501},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			entries := make([]struct{ ID string }, tt.count)
+			responses := make(map[string]any)
+			for i := range entries {
+				id := fmt.Sprintf("%064x", i)
+				imageID := "sha256:" + id
+				entries[i].ID = id
+				var details containerDetails
+				details.ID = id
+				details.Name = fmt.Sprintf("/demo-%d", i)
+				details.Image = imageID
+				details.Config.Image = "demo:latest"
+				details.State.Running = true
+				details.State.StartedAt = "2026-12-01T09:12:44Z"
+				responses["/containers/"+id+"/json"] = details
+				if i < 500 {
+					responses["/images/"+imageID+"/json"] = map[string]string{"Id": imageID}
+				}
+			}
+			responses["/containers/json"] = entries
+			client := fakeClient(t, func(w http.ResponseWriter, r *http.Request) {
+				response, ok := responses[r.URL.Path]
+				if !ok {
+					t.Errorf("unexpected Docker endpoint %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(response); err != nil {
+					t.Errorf("encode Docker response: %v", err)
+				}
+			})
+
+			containers, images, issues := client.Inventory(t.Context())
+			if len(containers) != 500 || len(images) != 500 {
+				t.Fatalf("got %d containers and %d images, want 500 of each", len(containers), len(images))
+			}
+			for i, container := range containers {
+				if container.ID != entries[i].ID || container.ImageID != images[i].ID || images[i].ID != "sha256:"+entries[i].ID {
+					t.Fatalf("unexpected container or image at index %d: %+v, %+v", i, container, images[i])
+				}
+			}
+			if tt.count == 500 {
+				if len(issues) != 0 {
+					t.Fatalf("got issues at the limits: %+v", issues)
+				}
+				return
+			}
+			const detail = "Omitted running containers beyond the inventory limit of 500 and images referenced only by omitted containers"
+			if len(issues) != 1 || issues[0].Scope != "containers" || issues[0].Reason != "unsupported" || issues[0].Detail == nil || *issues[0].Detail != detail {
+				t.Fatalf("got issues %+v, want containers/unsupported with detail %q", issues, detail)
 			}
 		})
 	}
