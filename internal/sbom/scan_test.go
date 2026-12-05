@@ -3,11 +3,17 @@ package sbom
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/anchore/syft/syft/pkg"
 	"github.com/anchore/syft/syft/source/directorysource"
 	"github.com/shift-sec-ai/shiftsec-collector/internal/contract"
 )
@@ -43,6 +49,60 @@ func TestPackageMapping(t *testing.T) {
 		t.Errorf("unexpected Composer package: %+v", composer)
 	}
 	checkSnapshot(t, summary, packages, issue)
+}
+
+func TestUnknownPackageType(t *testing.T) {
+	mapped := mapPackage(pkg.Package{Type: "unknown-test-type"})
+	if mapped.Type != "other" {
+		t.Errorf("mapped package type = %q, want other", mapped.Type)
+	}
+}
+
+func TestMissingImage(t *testing.T) {
+	imageID := "sha256:" + strings.Repeat("b", 64)
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIFTSEC_DOCKER_HOST", "unix://"+socket)
+
+	var exports atomic.Int32
+	wantRequest := "GET /images/" + imageID + "/get"
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Method + " " + r.RequestURI; got != wantRequest {
+			t.Errorf("unexpected Docker request %q, want %q", got, wantRequest)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		exports.Add(1)
+		http.NotFound(w, r)
+	})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("serve fake Docker: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		server.Close()
+		<-done
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	summary, packages, issue := Scan(ctx, imageID)
+	if summary.Status != "failed" || packages == nil || len(packages) != 0 {
+		t.Errorf("unexpected result for missing image: %+v, %+v", summary, packages)
+	}
+	if issue == nil || issue.Scope != "image_packages" || issue.Subject == nil || *issue.Subject != imageID ||
+		issue.Detail == nil || !strings.Contains(*issue.Detail, "HTTP 404") {
+		t.Errorf("unexpected issue for missing image %s: %+v", imageID, issue)
+	}
+	if got := exports.Load(); got != 1 {
+		t.Errorf("got %d image export requests, want 1", got)
+	}
 }
 
 func TestTimeoutIsCachedByImageID(t *testing.T) {
