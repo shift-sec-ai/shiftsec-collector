@@ -47,6 +47,7 @@ func newClient(path string) *Client {
 	// covers both the response headers and the archive stream.
 	imageTransport := transport.Clone()
 	imageTransport.ResponseHeaderTimeout = 0
+	imageTransport.DisableKeepAlives = true
 
 	client := http.Client{
 		Transport: getOnlyTransport{transport},
