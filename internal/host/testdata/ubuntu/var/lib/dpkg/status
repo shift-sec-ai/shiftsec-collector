@@ -1,0 +1,11 @@
+Package: openssl
+Status: install ok installed
+Architecture: amd64
+Version: 3.0.13-0ubuntu3.6
+Description: Secure Sockets Layer toolkit
+ A continuation line with a colon: and more text.
+
+Package: removed-package
+Status: deinstall ok config-files
+Architecture: amd64
+Version: 1.0
