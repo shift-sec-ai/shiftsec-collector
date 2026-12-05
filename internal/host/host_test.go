@@ -62,6 +62,12 @@ func TestCollectPackageFailures(t *testing.T) {
 		{name: "multiline_package", reason: "parse_error", stanza: "Package: broken\n invalid\nStatus: install ok installed\nVersion: 1\nArchitecture: all"},
 		{name: "multiline_version", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\nVersion: 1\n\tinvalid\nArchitecture: all"},
 		{name: "multiline_architecture", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\nVersion: 1\nArchitecture: all\n invalid"},
+		{name: "package_with_spaces", reason: "parse_error", stanza: "Package: broken name\nStatus: install ok installed\nVersion: 1\nArchitecture: all"},
+		{name: "version_with_spaces", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\nVersion: 1 invalid\nArchitecture: all"},
+		{name: "architecture_with_spaces", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\nVersion: 1\nArchitecture: amd64 arm64"},
+		{name: "invalid_package_character", reason: "parse_error", stanza: "Package: broken/name\nStatus: install ok installed\nVersion: 1\nArchitecture: all"},
+		{name: "invalid_version_revision", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\nVersion: 1-\nArchitecture: all"},
+		{name: "invalid_architecture_character", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\nVersion: 1\nArchitecture: amd64/arm64"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -77,8 +83,7 @@ func TestCollectPackageFailures(t *testing.T) {
 					test.stanza + "\n"
 				writeFixture(t, root, "var/lib/dpkg/status", []byte(status))
 			}
-			t.Setenv("SHIFTSEC_HOST_ROOT", root)
-			host, issues := Collect()
+			host, issues := collect(root, fixtureHostname)
 			want := []contract.Issue{{Scope: "host_packages", Reason: test.reason}}
 			if host.Packages == nil || len(host.Packages) != 0 || !reflect.DeepEqual(issues, want) {
 				t.Fatalf("unexpected packages or issues: %+v, %+v", host.Packages, issues)

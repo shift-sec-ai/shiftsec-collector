@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -11,6 +12,14 @@ import (
 )
 
 var errInvalidData = errors.New("invalid host inventory data")
+
+var (
+	debPackageName  = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{1,511}$`)
+	debArchitecture = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	debEpoch        = regexp.MustCompile(`^[0-9]+$`)
+	debUpstream     = regexp.MustCompile(`^[0-9][A-Za-z0-9.+:~-]*$`)
+	debRevision     = regexp.MustCompile(`^[A-Za-z0-9.+~]+$`)
+)
 
 func parseOSRelease(data string) (contract.HostOS, error) {
 	var release contract.HostOS
@@ -97,7 +106,8 @@ func parsePackages(data string, release contract.HostOS) ([]contract.Package, er
 			}
 			if status[0] == "install" && status[1] == "ok" && status[2] == "installed" {
 				name, version, arch := fields["package"], fields["version"], fields["architecture"]
-				if !validText(name) || !validText(version) || arch == "" || len(arch) > 32 || !utf8.ValidString(arch) {
+				if !debPackageName.MatchString(name) || !validDebVersion(version) ||
+					len(arch) > 32 || !debArchitecture.MatchString(arch) {
 					return nil, errInvalidData
 				}
 				purl := debPURL(name, version, arch, release)
@@ -127,10 +137,29 @@ func parsePackages(data string, release contract.HostOS) ([]contract.Package, er
 		if _, exists := fields[key]; exists {
 			return nil, errInvalidData
 		}
-		fields[key] = strings.TrimSpace(value)
+		fields[key] = strings.Trim(strings.TrimSuffix(value, "\r"), " \t")
 		previousField = key
 	}
 	return packages, nil
+}
+
+func validDebVersion(version string) bool {
+	if len(version) > 512 {
+		return false
+	}
+	if epoch, upstream, found := strings.Cut(version, ":"); found {
+		if !debEpoch.MatchString(epoch) {
+			return false
+		}
+		version = upstream
+	}
+	if separator := strings.LastIndexByte(version, '-'); separator >= 0 {
+		if !debRevision.MatchString(version[separator+1:]) {
+			return false
+		}
+		version = version[:separator]
+	}
+	return debUpstream.MatchString(version)
 }
 
 func validText(value string) bool {
