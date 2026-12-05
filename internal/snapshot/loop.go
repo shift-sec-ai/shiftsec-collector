@@ -3,7 +3,7 @@ package snapshot
 import (
 	"context"
 	"log"
-	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -25,7 +25,7 @@ func (l *Loop) LastSnapshotID() *string {
 	return l.lastID.Load()
 }
 
-// Run queues startup, hourly, and debounced container-change snapshots until cancellation.
+// Run starts startup, hourly, and debounced container-change snapshots until cancellation.
 func (l *Loop) Run(ctx context.Context, changes <-chan struct{}) {
 	ticker := time.NewTicker(scheduleInterval)
 	defer ticker.Stop()
@@ -35,55 +35,45 @@ func (l *Loop) Run(ctx context.Context, changes <-chan struct{}) {
 func (l *Loop) run(ctx context.Context, changes <-chan struct{}, ticks <-chan time.Time,
 	now func() time.Time, after func(time.Duration) <-chan time.Time,
 ) {
-	jobs := make(chan string)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for trigger := range jobs {
-			id, err := l.Builder.deliver(ctx, now(), trigger, l.Send)
+	var snapshots sync.WaitGroup
+	defer snapshots.Wait()
+
+	// Each trigger collects and delivers independently so a retry cannot
+	// delay collection for a later trigger.
+	start := func(trigger string) {
+		collectedAt := now()
+		snapshots.Add(1)
+		go func() {
+			defer snapshots.Done()
+			id, err := l.Builder.deliver(ctx, collectedAt, trigger, l.Send)
 			if err == nil {
 				l.lastID.Store(&id)
 			} else if ctx.Err() == nil {
 				l.Logger.Printf("Inventory snapshot (%s) failed: %v", trigger, err)
 			}
-		}
-	}()
-	defer func() {
-		close(jobs)
-		<-done
-	}()
+		}()
+	}
 
-	// Keep processing events during collection and retries, with at most one
-	// pending snapshot per trigger.
-	pending := []string{"startup"}
+	if ctx.Err() != nil {
+		return
+	}
+	start("startup")
 	var debounce <-chan time.Time
 	for ctx.Err() == nil {
-		var dispatch chan<- string
-		var trigger string
-		if len(pending) > 0 {
-			dispatch, trigger = jobs, pending[0]
-		}
-
 		select {
 		case <-ctx.Done():
 			return
-		case dispatch <- trigger:
-			pending = pending[1:]
 		case <-ticks:
-			if !slices.Contains(pending, "scheduled") {
-				pending = append(pending, "scheduled")
-			}
+			start("scheduled")
 		case _, ok := <-changes:
 			if !ok {
 				changes = nil
 				continue
 			}
-			// A new event also supersedes a debounced job still waiting for delivery.
-			pending = slices.DeleteFunc(pending, func(trigger string) bool { return trigger == "containers_changed" })
 			debounce = after(debounceDelay)
 		case <-debounce:
 			debounce = nil
-			pending = append(pending, "containers_changed")
+			start("containers_changed")
 		}
 	}
 }

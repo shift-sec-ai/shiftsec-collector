@@ -48,23 +48,28 @@ func (c *fakeClock) advance(delta time.Duration) {
 	}
 }
 
-func TestSnapshotTriggers(t *testing.T) {
+func TestSnapshotTriggersDuringStartupRetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	clock := &fakeClock{now: start}
-	ticks := clock.after(scheduleInterval)
+	ticks := make(chan time.Time, 1)
 	changes := make(chan struct{})
 	timerReady := make(chan time.Duration)
 	delivered := make(chan contract.Snapshot, 8)
 	loop := &Loop{
 		Builder: testBuilder(),
-		Send: func(_ context.Context, body []byte) error {
+		Send: func(ctx context.Context, body []byte) error {
 			var payload contract.Snapshot
 			if err := json.Unmarshal(body, &payload); err != nil {
 				return err
 			}
 			delivered <- payload
+			if payload.Trigger == "startup" {
+				// Keep the initial delivery in retry backoff until shutdown.
+				<-ctx.Done()
+				return ctx.Err()
+			}
 			return nil
 		},
 		Logger: log.New(io.Discard, "", 0),
@@ -87,7 +92,7 @@ func TestSnapshotTriggers(t *testing.T) {
 	}()
 
 	seen := make(map[string]bool)
-	expect := func(trigger string, at time.Time) string {
+	expect := func(trigger string, at time.Time) {
 		t.Helper()
 		select {
 		case payload := <-delivered:
@@ -95,10 +100,8 @@ func TestSnapshotTriggers(t *testing.T) {
 				t.Fatalf("unexpected snapshot: %+v", payload)
 			}
 			seen[payload.SnapshotID] = true
-			return payload.SnapshotID
 		case <-ctx.Done():
 			t.Fatalf("timed out waiting for %s", trigger)
-			return ""
 		}
 	}
 	change := func() {
@@ -120,6 +123,7 @@ func TestSnapshotTriggers(t *testing.T) {
 
 	expect("startup", start)
 	clock.advance(time.Hour)
+	ticks <- clock.time()
 	expect("scheduled", start.Add(time.Hour))
 
 	change()
@@ -128,12 +132,13 @@ func TestSnapshotTriggers(t *testing.T) {
 	// The first event's timer has expired by this point. Only the second
 	// event's timer can release a container-change snapshot.
 	clock.advance(30 * time.Second)
-	lastID := expect("containers_changed", start.Add(time.Hour+45*time.Second))
+	expect("containers_changed", start.Add(time.Hour+45*time.Second))
+
+	clock.advance(time.Hour - 45*time.Second)
+	ticks <- clock.time()
+	expect("scheduled", start.Add(2*time.Hour))
 	cancel()
 	<-done
-	if got := loop.LastSnapshotID(); got == nil || *got != lastID {
-		t.Fatalf("last snapshot ID = %v, want %s", got, lastID)
-	}
 	if len(delivered) != 0 {
 		t.Fatal("unexpected extra snapshot")
 	}

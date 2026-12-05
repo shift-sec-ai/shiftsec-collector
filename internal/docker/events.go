@@ -12,11 +12,11 @@ type Event struct {
 	Action      string
 }
 
-// SubscribeEvents delivers container start, die and destroy events until the
+// SubscribeEvents delivers container start and die events until the
 // context ends or the stream closes. The handler runs synchronously.
 func (c *Client) SubscribeEvents(ctx context.Context, handle func(Event)) error {
 	query := url.Values{
-		"filters": {`{"type":["container"],"event":["start","die","destroy"]}`},
+		"filters": {`{"type":["container"],"event":["start","die"]}`},
 	}
 	resp, err := c.get(ctx, "/events?"+query.Encode())
 	if err != nil {
@@ -38,7 +38,7 @@ func (c *Client) SubscribeEvents(ctx context.Context, handle func(Event)) error 
 			continue
 		}
 		switch message.Action {
-		case "start", "die", "destroy":
+		case "start", "die":
 			handle(Event{ContainerID: message.Actor.ID, Action: message.Action})
 		}
 	}
