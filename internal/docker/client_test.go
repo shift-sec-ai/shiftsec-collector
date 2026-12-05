@@ -344,7 +344,7 @@ func TestSubscribeEvents(t *testing.T) {
 			t.Errorf("unexpected Docker endpoint %s", r.URL.Path)
 		}
 		var filters map[string][]string
-		wantFilters := map[string][]string{"type": {"container"}, "event": {"start", "die", "destroy"}}
+		wantFilters := map[string][]string{"type": {"container"}, "event": {"start", "die"}}
 		if err := json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters); err != nil || !reflect.DeepEqual(filters, wantFilters) {
 			t.Errorf("unexpected event filters: %+v (%v)", filters, err)
 		}
@@ -353,6 +353,7 @@ func TestSubscribeEvents(t *testing.T) {
 {"Type":"image","Action":"destroy","Actor":{"ID":"image"}}
 {"Type":"container","Action":"die","Actor":{"ID":"demo"}}
 {"Type":"container","Action":"destroy","Actor":{"ID":"demo"}}
+{"Type":"container","Action":"destroy","Actor":{"ID":"already-stopped"}}
 `)
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -364,7 +365,6 @@ func TestSubscribeEvents(t *testing.T) {
 	wantEvents := []Event{
 		{ContainerID: "demo", Action: "start"},
 		{ContainerID: "demo", Action: "die"},
-		{ContainerID: "demo", Action: "destroy"},
 	}
 	if !errors.Is(err, io.EOF) || !reflect.DeepEqual(events, wantEvents) {
 		t.Fatalf("unexpected events or stream result: %+v, %v", events, err)
