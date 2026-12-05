@@ -113,7 +113,8 @@ func parsePackages(data string, release contract.HostOS) ([]contract.Package, er
 			continue
 		}
 		if line[0] == ' ' || line[0] == '\t' {
-			if previousField == "" || previousField == "status" {
+			switch previousField {
+			case "", "status", "package", "version", "architecture":
 				return nil, errInvalidData
 			}
 			continue

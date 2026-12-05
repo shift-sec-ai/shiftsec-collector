@@ -51,14 +51,17 @@ func TestCollectPackageFailures(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		reason string
-		status string
+		stanza string
 	}{
 		{name: "missing_status_file", reason: "not_found"},
-		{name: "missing_package_fields", reason: "parse_error", status: "install ok installed"},
-		{name: "invalid_selection", reason: "parse_error", status: "invalid ok installed"},
-		{name: "invalid_error_flag", reason: "parse_error", status: "install invalid installed"},
-		{name: "invalid_state", reason: "parse_error", status: "install ok invalid"},
-		{name: "multiline_status", reason: "parse_error", status: "install ok installed\n invalid\nVersion: 1\nArchitecture: all"},
+		{name: "missing_package_fields", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed"},
+		{name: "invalid_selection", reason: "parse_error", stanza: "Package: broken\nStatus: invalid ok installed"},
+		{name: "invalid_error_flag", reason: "parse_error", stanza: "Package: broken\nStatus: install invalid installed"},
+		{name: "invalid_state", reason: "parse_error", stanza: "Package: broken\nStatus: install ok invalid"},
+		{name: "multiline_status", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\n invalid\nVersion: 1\nArchitecture: all"},
+		{name: "multiline_package", reason: "parse_error", stanza: "Package: broken\n invalid\nStatus: install ok installed\nVersion: 1\nArchitecture: all"},
+		{name: "multiline_version", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\nVersion: 1\n\tinvalid\nArchitecture: all"},
+		{name: "multiline_architecture", reason: "parse_error", stanza: "Package: broken\nStatus: install ok installed\nVersion: 1\nArchitecture: all\n invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -69,9 +72,9 @@ func TestCollectPackageFailures(t *testing.T) {
 				}
 				writeFixture(t, root, name, data)
 			}
-			if test.status != "" {
+			if test.stanza != "" {
 				status := "Package: valid\nStatus: install ok installed\nVersion: 1\nArchitecture: all\n\n" +
-					"Package: broken\nStatus: " + test.status + "\n"
+					test.stanza + "\n"
 				writeFixture(t, root, "var/lib/dpkg/status", []byte(status))
 			}
 			t.Setenv("SHIFTSEC_HOST_ROOT", root)
